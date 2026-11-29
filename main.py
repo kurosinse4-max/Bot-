@@ -1,6 +1,5 @@
 import asyncio
 import warnings
-import aiohttp
 
 # منع ظهور التحذيرات المزعجة
 warnings.filterwarnings("ignore", category=ResourceWarning)
@@ -48,12 +47,13 @@ FFMPEG_OPTIONS = {
     'options': '-vn'
 }
 
+
 class SongSelectView(discord.ui.View):
     def __init__(self, tracks, bot_num):
         super().__init__(timeout=60)
         self.tracks = tracks
         self.bot_num = bot_num
-        
+
         options = []
         for i, track in enumerate(tracks[:5]):
             title = track.get('title', 'Unknown')[:99]
@@ -67,11 +67,11 @@ class SongSelectView(discord.ui.View):
         await interaction.response.defer(ephemeral=True)
         selected_index = int(self.select_menu.values[0])
         track = self.tracks[selected_index]
-        
+
         url = track.get('url')
         if not url and 'id' in track:
             url = f"https://www.youtube.com/watch?v={track['id']}"
-            
+
         title = track.get('title', 'مقطع صوتي')
         voice_channel_id = bots_data[self.bot_num - 1]["channel_id"]
         channel = interaction.client.get_channel(voice_channel_id)
@@ -178,7 +178,7 @@ async def run_bot(bot_info, bot_num):
     async def on_ready():
         print(f"[✔] Sudanship Smart Bot {bot_num} is online as {bot.user}")
         await bot.change_presence(activity=discord.Activity(type=discord.ActivityType.listening, name=bot_info["status"]))
-        
+
         await asyncio.sleep(5)
         try:
             channel = bot.get_channel(bot_info["channel_id"])
@@ -188,6 +188,7 @@ async def run_bot(bot_info, bot_num):
         except Exception as e:
             print(f"Auto join error for bot {bot_num}: {e}")
 
+    # حماية صارمة ضد الطرد وإعادة الاتصال الفوري
     @bot.event
     async def on_voice_state_update(member, before, after):
         if member.id == bot.user.id:
@@ -205,12 +206,74 @@ async def run_bot(bot_info, bot_num):
 
     @bot.event
     async def on_message(message):
-        if message.author.bot:
+        if message.author.bot or not message.guild:
             return
 
         content = message.content.strip().lower()
+
+        # البوت رقم 1 فقط يتولى أوامر كتم وفك كتم الروم الصوتي مع حذف رسالة الأمر فوراً
+        if bot_num == 1:
+            if content in ["!vmute", "!muteall"]:
+                try:
+                    await message.delete()
+                except Exception:
+                    pass
+
+                if not message.author.guild_permissions.mute_members:
+                    return await message.channel.send(f"{message.author.mention} ❌ تحتاج صلاحية **Mute Members** لاستخدام هذا الأمر.", delete_after=5)
+
+                if not message.author.voice or not message.author.voice.channel:
+                    return await message.channel.send(f"{message.author.mention} ❌ لازم تكون داخل روم صوتي أولاً عشان أعمل ميوت للناس الجوه.", delete_after=5)
+
+                vc_channel = message.author.voice.channel
+                muted_count = 0
+                failed_count = 0
+
+                for member in vc_channel.members:
+                    if member.id == message.author.id or member.bot:
+                        continue
+                    if not member.voice or member.voice.mute:
+                        continue
+                    try:
+                        await member.edit(mute=True, reason=f"Muted all except {message.author} via {content}")
+                        muted_count += 1
+                    except Exception:
+                        failed_count += 1
+
+                msg = f"🔇 تم عمل ميوت صوتي لـ **{muted_count}** عضو في روم **{vc_channel.name}** (باستثناء {message.author.mention})."
+                if failed_count > 0:
+                    msg += f"\n⚠️ تعذر كتم **{failed_count}** عضو (تأكد من صلاحيات البوت وترتيب رتبته)."
+                return await message.channel.send(msg, delete_after=7)
+
+            if content in ["!vunmute", "!unmuteall"]:
+                try:
+                    await message.delete()
+                except Exception:
+                    pass
+
+                if not message.author.guild_permissions.mute_members:
+                    return await message.channel.send(f"{message.author.mention} ❌ تحتاج صلاحية **Mute Members** لاستخدام هذا الأمر.", delete_after=5)
+
+                if not message.author.voice or not message.author.voice.channel:
+                    return await message.channel.send(f"{message.author.mention} ❌ لازم تكون داخل روم صوتي أولاً.", delete_after=5)
+
+                vc_channel = message.author.voice.channel
+                unmuted_count = 0
+
+                for member in vc_channel.members:
+                    if member.bot:
+                        continue
+                    if member.voice and member.voice.mute:
+                        try:
+                            await member.edit(mute=False, reason=f"Unmuted all via {content}")
+                            unmuted_count += 1
+                        except Exception:
+                            pass
+
+                return await message.channel.send(f"🔊 تم فك الميوت عن **{unmuted_count}** عضو في روم **{vc_channel.name}**.", delete_after=7)
+
         target_cmd = f"!panel{bot_num}" if bot_num > 1 else "!panel"
-        
+
         if content == target_cmd or (bot_num == 1 and content == "!panel"):
             embed = discord.Embed(
                 title=f"• Sudanship • Smart Engine [Bot {bot_num}]",
@@ -218,7 +281,7 @@ async def run_bot(bot_info, bot_num):
                 color=0x2B2D31
             )
             embed.set_footer(text="Sudanship • yt-dlp Smart System")
-            
+
             view = MusicControlView(bot_num)
             await message.reply(embed=embed, view=view)
 
@@ -227,9 +290,11 @@ async def run_bot(bot_info, bot_num):
     except Exception as e:
         print(f"Failed to start bot {bot_num}: {e}")
 
+
 async def main():
     tasks = [run_bot(bot_info, i + 1) for i, bot_info in enumerate(bots_data)]
     await asyncio.gather(*tasks)
+
 
 if __name__ == "__main__":
     asyncio.run(main())
