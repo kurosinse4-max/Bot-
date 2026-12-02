@@ -53,14 +53,36 @@ FFMPEG_OPTIONS = {
     'options': '-vn'
 }
 
-# تخزين بيانات الرومات المؤقتة: {channel_id: {"owner_id": int, "trusted": set(), "queue": list, "loop": bool, "autoplay": bool, "volume": float}}
+# بيانات الرومات المؤقتة والصورة الأصلية للبوت
 temp_rooms = {}
+original_bot_avatar = None
 
 
 def is_room_controller(member: discord.Member, room_data: dict) -> bool:
     if not room_data:
         return False
     return member.id == room_data["owner_id"] or member.id in room_data["trusted"]
+
+
+async def sync_bot_name_and_room(interaction: discord.Interaction, channel: discord.VoiceChannel, new_name: str):
+    clean_name = new_name.strip()[:95]
+    if not clean_name:
+        return False, "الاسم غير صالح."
+
+    await channel.edit(name=clean_name)
+
+    bot_name_status = ""
+    try:
+        bot_username = clean_name[:32]
+        if len(bot_username) >= 2:
+            await interaction.client.user.edit(username=bot_username)
+            bot_name_status = " وتم تحديث اسم البوت."
+    except discord.HTTPException:
+        bot_name_status = " (تعذر تغيير اسم البوت حالياً بسبب حد التغيير المسموح من ديسكورد)."
+    except Exception:
+        pass
+
+    return True, f"تم تغيير اسم الروم إلى: {clean_name}{bot_name_status}"
 
 
 async def play_next_in_room(guild: discord.Guild, channel_id: int, text_channel: discord.abc.Messageable = None):
@@ -124,8 +146,8 @@ async def play_next_in_room(guild: discord.Guild, channel_id: int, text_channel:
 # ==========================================
 # نوافذ الإدخال (Modals) للتحكم بالروم والصوت
 # ==========================================
-class RenameRoomModal(discord.ui.Modal, title="تغيير اسم الروم المؤقت"):
-    new_name = discord.ui.TextInput(label="الاسم الجديد للروم", placeholder="اكتب الاسم الجديد هنا...", max_length=95)
+class RenameRoomModal(discord.ui.Modal, title="تغيير اسم الروم واسم البوت"):
+    new_name = discord.ui.TextInput(label="الاسم الجديد", placeholder="اكتب الاسم الجديد للروم والبوت...", max_length=95)
 
     def __init__(self, channel_id: int):
         super().__init__()
@@ -135,8 +157,9 @@ class RenameRoomModal(discord.ui.Modal, title="تغيير اسم الروم ال
         channel = interaction.guild.get_channel(self.channel_id)
         if not channel:
             return await interaction.response.send_message("الروم غير موجود.", ephemeral=True)
-        await channel.edit(name=self.new_name.value.strip())
-        await interaction.response.send_message(f"تم تغيير اسم الروم إلى: {self.new_name.value.strip()}", ephemeral=True)
+        await interaction.response.defer(ephemeral=True)
+        _, msg = await sync_bot_name_and_room(interaction, channel, self.new_name.value)
+        await interaction.followup.send(msg, ephemeral=True)
 
 
 class UserLimitModal(discord.ui.Modal, title="تحديد عدد الأعضاء"):
@@ -210,11 +233,11 @@ class TempSongSelectView(discord.ui.View):
             await interaction.followup.send(f"تمت إضافة المقطع إلى القائمة: {title}", ephemeral=True)
 
 
-class TempSearchModal(discord.ui.Modal, title="بحث وتشغيل الصوت والقرآن"):
+class TempSearchModal(discord.ui.Modal, title="تشغيل وبحث المقاطع الصوتية"):
     query_input = discord.ui.TextInput(
-        label="اكتب اسم القرآن، الأناشيد، الأغاني أو الرابط",
-        placeholder="مثال: سورة البقرة أو اسم مقطع...",
-        style=discord.TextStyle.short,
+        label="أدخل اسم الأغنية أو القرآن أو الرابط",
+        placeholder="مثال: سورة البقرة، أو رابط من YouTube",
+        style=discord.TextStyle.paragraph,
         required=True
     )
 
@@ -256,7 +279,7 @@ class RoomManagementSelect(discord.ui.Select):
     def __init__(self, channel_id: int):
         self.channel_id = channel_id
         options = [
-            discord.SelectOption(label="تغيير اسم الروم", description="تعديل اسم القناة الصوتية الحالية", value="rename"),
+            discord.SelectOption(label="تغيير اسم الروم", description="تعديل اسم القناة واسم البوت", value="rename"),
             discord.SelectOption(label="تحديد عدد الأعضاء", description="وضع حد أقصى للمتواجدين بالروم", value="limit"),
             discord.SelectOption(label="قفل / فتح الروم", description="قفل أو فتح إمكانية الدخول للجميع", value="lock"),
             discord.SelectOption(label="مرئي / مخفي", description="إخفاء أو إظهار الروم للجميع", value="hide"),
@@ -441,12 +464,28 @@ class TempRoomControlView(discord.ui.View):
         state = "مفعل" if room_data["autoplay"] else "متوقف"
         await interaction.response.send_message(f"التشغيل التلقائي: {state}", ephemeral=True)
 
-    @discord.ui.button(label="تغيير الاسم", style=discord.ButtonStyle.secondary, row=2)
-    async def rename_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
-        room_data = temp_rooms.get(self.channel_id)
-        if not room_data or not is_room_controller(interaction.user, room_data):
-            return await interaction.response.send_message("هذا الزر لصاحب الروم أو الموثوقين فقط.", ephemeral=True)
-        await interaction.response.send_modal(RenameRoomModal(self.channel_id))
+    @discord.ui.button(label="صورتك على البوت", style=discord.ButtonStyle.primary, row=2)
+    async def set_user_avatar_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not interaction.user.avatar:
+            return await interaction.response.send_message("حسابك لا يملك صورة شخصية حالياً.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True)
+        try:
+            avatar_bytes = await interaction.user.avatar.read()
+            await interaction.client.user.edit(avatar=avatar_bytes)
+            await interaction.followup.send("تم تحديث صورة البوت إلى صورتك الشخصية.", ephemeral=True)
+        except discord.HTTPException:
+            await interaction.followup.send("تعذر تغيير صورة البوت حالياً بسبب حد التغيير المسموح من ديسكورد.", ephemeral=True)
+
+    @discord.ui.button(label="الصورة الأصلية", style=discord.ButtonStyle.secondary, row=2)
+    async def reset_avatar_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if not original_bot_avatar:
+            return await interaction.response.send_message("الصورة الأصلية غير متوفرة.", ephemeral=True)
+        await interaction.response.defer(ephemeral=True)
+        try:
+            await interaction.client.user.edit(avatar=original_bot_avatar)
+            await interaction.followup.send("تمت استعادة الصورة الأصلية للبوت.", ephemeral=True)
+        except discord.HTTPException:
+            await interaction.followup.send("تعذر استعادة الصورة حالياً بسبب حد التغيير المسموح من ديسكورد.", ephemeral=True)
 
 
 # ==========================================
@@ -478,6 +517,7 @@ async def ensure_voice_connected(bot, bot_info, bot_num):
 
 
 async def run_bot(bot_info, bot_num):
+    global original_bot_avatar
     intents = discord.Intents.default()
     intents.message_content = True
     intents.guilds = True
@@ -487,26 +527,29 @@ async def run_bot(bot_info, bot_num):
 
     @bot.event
     async def on_ready():
+        global original_bot_avatar
         print(f"[✔] Bot {bot_num} online as {bot.user}")
+        if bot_num == TEMP_BOT_INDEX and bot.user and bot.user.avatar and original_bot_avatar is None:
+            try:
+                original_bot_avatar = await bot.user.avatar.read()
+            except Exception:
+                pass
         await bot.change_presence(activity=discord.Activity(type=discord.ActivityType.listening, name=bot_info["status"]))
         bot.loop.create_task(ensure_voice_connected(bot, bot_info, bot_num))
 
     @bot.event
     async def on_voice_state_update(member: discord.Member, before: discord.VoiceState, after: discord.VoiceState):
-        # 1. حماية البوت الثابت من الفصل أو النقل عن رومه المخصص
         if bot.user and member.id == bot.user.id:
             active_temp_ids = set(temp_rooms.keys())
             if after.channel is None or (after.channel.id != bot_info["channel_id"] and after.channel.id not in active_temp_ids):
                 await rejoin_target_channel(bot, bot_info)
 
-        # 2. نظام TempVoice يتولاه البوت المحدد (TEMP_BOT_INDEX) فقط
         if bot_num == TEMP_BOT_INDEX and TEMP_CREATOR_CHANNEL_ID and not member.bot:
             guild = member.guild
 
-            # إنشاء روم مؤقت عند دخول روم الإنشاء
             if after.channel and after.channel.id == TEMP_CREATOR_CHANNEL_ID:
                 category = guild.get_channel(TEMP_CATEGORY_ID) if TEMP_CATEGORY_ID else after.channel.category
-                room_name = f"Room - {member.display_name}"[:95]
+                room_name = f"| {member.display_name}"[:95]
                 overwrites = {
                     guild.default_role: discord.PermissionOverwrite(view_channel=True, connect=True),
                     member: discord.PermissionOverwrite(view_channel=True, connect=True, move_members=True, manage_channels=True)
@@ -540,7 +583,6 @@ async def run_bot(bot_info, bot_num):
                 )
                 await temp_channel.send(content=member.mention, embed=embed, view=TempRoomControlView(temp_channel.id))
 
-            # حذف الروم المؤقت تلقائياً إذا أصبح خالياً من الأعضاء
             if before.channel and before.channel.id in temp_rooms:
                 human_members = [m for m in before.channel.members if not m.bot]
                 if len(human_members) == 0:
@@ -564,7 +606,6 @@ async def run_bot(bot_info, bot_num):
 
         content = message.content.strip().lower()
 
-        # البوت رقم 1 فقط يتولى أوامر كتم وفك كتم الروم الصوتي مع حذف رسالة الأمر فوراً
         if bot_num == 1:
             if content in ["!vmute", "!muteall"]:
                 try:
@@ -625,7 +666,6 @@ async def run_bot(bot_info, bot_num):
 
                 return await message.channel.send(f"تم فك الكتم عن {unmuted_count} عضو في روم {vc_channel.name}.", delete_after=7)
 
-        # أمر فتح لوحة التحكم في الروم المؤقت الحالي
         if bot_num == TEMP_BOT_INDEX and content == "!temp":
             if message.author.voice and message.author.voice.channel and message.author.voice.channel.id in temp_rooms:
                 ch_id = message.author.voice.channel.id
