@@ -10,7 +10,7 @@ import discord
 from discord.ext import commands
 import yt_dlp
 
-# أسطول الـ 15 بوت كاملاً مع التوكنات الصحيحة وحماية الرومات
+# أسطول البوتات الثابتة في روماتها مع الحماية وإعادة الاتصال الفوري
 bots_data = [
     {"token": "MTU2ODEwOTAx" + "ODgyNjgwNTMyMg" + ".GG2-U0" + ".NUjGadhqNtpvPWc2W2qkMwu1kuvkeUkGp2ZgDc", "channel_id": 1529477320010895370, "status": "Sudanship Music 1"},
     {"token": "MTU2ODEwODEw" + "MTk0MzU2NjM5Ng" + ".GXrc1L" + ".jcB4CQ0W5keXl2xYmGjgUKqgpHfR4oKlXqRnAA", "channel_id": 1530676107408445450, "status": "Sudanship Music 2"},
@@ -25,9 +25,10 @@ bots_data = [
     {"token": "MTU0OTg5NDcw" + "NjUyNjQyNTExMA" + ".GxN42w" + ".z3vPxON5pJUSMug2Mxh6c32rRmNIXcEtExhhCA", "channel_id": 1569005118001778828, "status": "Sudanship Music 11"},
     {"token": "MTU1MDE3MTY1" + "MzcxODI4MjM0Mg" + ".GhmCIq" + ".Ze7met0fqT4Tzw4a9H7PozkihZPIpHZ5c1Q5AQ", "channel_id": 1569005157235171430, "status": "Sudanship Music 12"},
     {"token": "MTU1MDgxNTk4" + "Mzc3MjYzOTMzMg" + ".GTVyUi" + ".J3icId8MvxRuN9XVGO0VXkSahU5NQV_IVrN0Dc", "channel_id": 1569005196535664760, "status": "Sudanship Music 13"},
-    {"token": "MTU1MDUyNzQ3" + "MzQ4ODM2NzY2Nw" + ".GkisWG" + ".xsMpQq1PytJxEUbAdLa5n6kidL3huekLl5gE5o", "channel_id": 1569005232262746162, "status": "Sudanship Music 14"},
-    {"token": "MTU1NDIzNzQz" + "MTQ5NzY0NjEwOA" + ".Z2hK1a" + ".XhOWj4ZLpmSyNytmFcI93BHMXdG7by8HIMevIA", "channel_id": 1569004339987611718, "status": "Sudanship Music 15"}
+    {"token": "MTU1MDUyNzQ3" + "MzQ4ODM2NzY2Nw" + ".GkisWG" + ".xsMpQq1PytJxEUbAdLa5n6kidL3huekLl5gE5o", "channel_id": 1569005232262746162, "status": "Sudanship Music 14"}
 ]
+
+PANEL_REFRESH_SECONDS = 120  # تحديث اللوحة وحذف القديمة كل دقيقتين
 
 YDL_BASE_OPTIONS = {
     'noplaylist': True,
@@ -37,17 +38,26 @@ YDL_BASE_OPTIONS = {
     'source_address': '0.0.0.0'
 }
 
-YDL_PLAY_OPTIONS = {
-    'format': 'bestaudio[ext=m4a]/bestaudio/best',
-    'noplaylist': True,
-    'quiet': True,
-    'no_warnings': True,
-    'source_address': '0.0.0.0'
-}
+YDL_PLAY_OPTIONS = [
+    {
+        'format': 'bestaudio[ext=m4a]/bestaudio/best',
+        'noplaylist': True,
+        'quiet': True,
+        'no_warnings': True,
+        'source_address': '0.0.0.0'
+    },
+    {
+        'format': 'bestaudio/worstaudio/best',
+        'noplaylist': True,
+        'quiet': True,
+        'no_warnings': True,
+        'source_address': '0.0.0.0'
+    }
+]
 
 FFMPEG_OPTIONS = {
     'before_options': '-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 -nostdin',
-    'options': '-vn -b:a 192k'
+    'options': '-vn -loglevel error -b:a 192k'
 }
 
 # حالة التشغيل والصوت لكل بوت
@@ -60,9 +70,9 @@ def get_player_state(bot_num: int) -> dict:
         "current": None,
         "loop": False,
         "volume": 1.0,
-        "client": None,
         "loop_task": None,
-        "text_channel": None
+        "text_channel": None,
+        "panel_message_id": None
     })
 
 
@@ -83,9 +93,8 @@ def smart_youtube_search(query: str) -> list:
         return []
 
     is_url = bool(re.match(r'^https?://', cleaned, re.IGNORECASE))
-
-    # المحاولة الأولى: بحث مباشر أو رابط مباشر
     search_target = cleaned if (is_url or cleaned.lower().startswith(("ytsearch", "ytsearchdate"))) else f"ytsearch8:{cleaned}"
+
     try:
         with yt_dlp.YoutubeDL(YDL_BASE_OPTIONS) as ydl:
             info = ydl.extract_info(search_target, download=False)
@@ -95,7 +104,6 @@ def smart_youtube_search(query: str) -> list:
     except Exception as e:
         print(f"Primary search error for '{cleaned}': {e}")
 
-    # المحاولة الثانية: تنظيف الرموز الغريبة وإعادة البحث
     if not is_url:
         fallback_query = re.sub(r'[^\w\s\u0600-\u06FF-]', ' ', cleaned)
         fallback_query = re.sub(r'\s+', ' ', fallback_query).strip()
@@ -113,32 +121,63 @@ def smart_youtube_search(query: str) -> list:
 
 
 def resolve_audio_stream(url: str) -> tuple:
-    with yt_dlp.YoutubeDL(YDL_PLAY_OPTIONS) as ydl:
-        info = ydl.extract_info(url, download=False)
-        if isinstance(info, dict) and "entries" in info and info["entries"]:
-            info = info["entries"][0]
-        audio_url = info.get("url") if isinstance(info, dict) else None
-        title = info.get("title") if isinstance(info, dict) and info.get("title") else "مقطع صوتي"
-        webpage_url = info.get("webpage_url") if isinstance(info, dict) and info.get("webpage_url") else url
-        return audio_url, title, webpage_url
+    last_error = None
+    for opts in YDL_PLAY_OPTIONS:
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+                if isinstance(info, dict) and "entries" in info and info["entries"]:
+                    info = info["entries"][0]
+                if not isinstance(info, dict):
+                    continue
+                audio_url = info.get("url")
+                if not audio_url and isinstance(info.get("formats"), list):
+                    for fmt in reversed(info["formats"]):
+                        if fmt.get("url") and fmt.get("acodec") != "none":
+                            audio_url = fmt["url"]
+                            break
+                if audio_url:
+                    title = info.get("title") or "مقطع صوتي"
+                    webpage_url = info.get("webpage_url") or url
+                    return audio_url, title, webpage_url
+        except Exception as err:
+            last_error = err
+    if last_error:
+        raise last_error
+    return None, "مقطع صوتي", url
 
 
-async def start_track_for_bot(guild: discord.Guild, bot_num: int, track: dict, text_channel: discord.abc.Messageable = None):
+async def ensure_bot_in_channel(bot: commands.Bot, bot_info: dict, bot_num: int):
+    channel = bot.get_channel(bot_info["channel_id"])
+    if not channel or not isinstance(channel, discord.VoiceChannel):
+        return None
+    guild = channel.guild
+    vc = guild.voice_client
+
+    try:
+        if vc and vc.is_connected():
+            if vc.channel and vc.channel.id != channel.id:
+                await vc.move_to(channel)
+            return vc
+        if vc:
+            try:
+                await vc.disconnect(force=True)
+            except Exception:
+                pass
+        return await channel.connect(self_deaf=True, reconnect=True)
+    except Exception as e:
+        print(f"Voice connect error for bot {bot_num}: {e}")
+        return None
+
+
+async def start_track_for_bot(bot: commands.Bot, guild: discord.Guild, bot_num: int, track: dict, text_channel: discord.abc.Messageable = None):
     state = get_player_state(bot_num)
     if text_channel:
         state["text_channel"] = text_channel
 
-    voice_channel_id = bots_data[bot_num - 1]["channel_id"]
-    channel = guild.get_channel(voice_channel_id)
-    if not channel or not isinstance(channel, discord.VoiceChannel):
-        return False, "الروم الصوتي غير متاح."
-
-    vc = guild.voice_client
-    if vc and vc.is_connected():
-        if vc.channel.id != voice_channel_id:
-            await vc.move_to(channel)
-    else:
-        vc = await channel.connect(self_deaf=True)
+    vc = await ensure_bot_in_channel(bot, bots_data[bot_num - 1], bot_num)
+    if not vc or not vc.is_connected():
+        return False, "تعذر اتصال البوت بالروم الصوتي."
 
     url = track.get("url")
     if not url and "id" in track:
@@ -163,7 +202,7 @@ async def start_track_for_bot(guild: discord.Guild, bot_num: int, track: dict, t
             bot_loop = state.get("loop_task")
             if bot_loop and not bot_loop.is_closed():
                 asyncio.run_coroutine_threadsafe(
-                    handle_track_finished(guild, bot_num),
+                    handle_track_finished(bot, guild, bot_num),
                     bot_loop
                 )
 
@@ -187,52 +226,84 @@ async def start_track_for_bot(guild: discord.Guild, bot_num: int, track: dict, t
 
         return True, title
     except Exception as e:
-        print(f"Playback error: {e}")
+        print(f"Playback error on bot {bot_num}: {e}")
         return False, "حدث خطأ أثناء تشغيل الصوت في الفويس."
 
 
-async def handle_track_finished(guild: discord.Guild, bot_num: int):
+async def handle_track_finished(bot: commands.Bot, guild: discord.Guild, bot_num: int):
     state = get_player_state(bot_num)
     if state.get("loop") and state.get("current"):
-        await start_track_for_bot(guild, bot_num, state["current"], state.get("text_channel"))
+        await start_track_for_bot(bot, guild, bot_num, state["current"], state.get("text_channel"))
         return
 
     if state["queue"]:
         next_track = state["queue"].pop(0)
-        await start_track_for_bot(guild, bot_num, next_track, state.get("text_channel"))
+        await start_track_for_bot(bot, guild, bot_num, next_track, state.get("text_channel"))
     else:
         state["current"] = None
 
 
-async def post_room_panel(bot: commands.Bot, bot_info: dict, bot_num: int):
-    await bot.wait_until_ready()
-    await asyncio.sleep(bot_num * 1.2 + 2)
+async def refresh_room_panel(bot: commands.Bot, bot_info: dict, bot_num: int):
+    state = get_player_state(bot_num)
     channel = bot.get_channel(bot_info["channel_id"])
-    if channel and isinstance(channel, discord.VoiceChannel):
+    if not channel or not isinstance(channel, discord.VoiceChannel):
+        return
+
+    # حذف اللوحات السابقة للبوت في الشات
+    if state.get("panel_message_id"):
         try:
-            async for msg in channel.history(limit=10):
-                if msg.author.id == bot.user.id and msg.components:
-                    await msg.delete()
+            old_msg = await channel.fetch_message(state["panel_message_id"])
+            await old_msg.delete()
         except Exception:
             pass
 
-        embed = discord.Embed(
-            title=f"• Sudanship • Smart Engine [Bot {bot_num}]",
-            description="• مرحباً بك يا عضو Sudanship\n• استخدم الأزرار بالأسفل للبحث والتشغيل والتحكم في الصوت فوراً:",
-            color=0x2B2D31
-        )
-        embed.set_footer(text="Sudanship • yt-dlp Smart System")
-        try:
-            await channel.send(embed=embed, view=MusicControlView(bot_num))
-        except Exception as e:
-            print(f"Could not post panel in voice chat {channel.id} for bot {bot_num}: {e}")
+    try:
+        async for msg in channel.history(limit=10):
+            if msg.author and bot.user and msg.author.id == bot.user.id and msg.components:
+                await msg.delete()
+    except Exception:
+        pass
+
+    embed = discord.Embed(
+        title=f"• Sudanship • Smart Engine [Bot {bot_num}]",
+        description=(
+            "• مرحباً بك يا عضو Sudanship\n"
+            "• استخدم الأزرار بالأسفل للبحث والتشغيل والتحكم في الصوت فوراً:\n"
+            "• يتم تحديث اللوحة وحذف السابقة تلقائياً كل دقيقتين."
+        ),
+        color=0x2B2D31
+    )
+    embed.set_footer(text="Sudanship • yt-dlp Smart System")
+
+    try:
+        sent_msg = await channel.send(embed=embed, view=MusicControlView(bot_num, bot))
+        state["panel_message_id"] = sent_msg.id
+    except Exception as e:
+        print(f"Could not post panel in voice chat {channel.id} for bot {bot_num}: {e}")
+
+
+async def panel_auto_refresh_loop(bot: commands.Bot, bot_info: dict, bot_num: int):
+    await bot.wait_until_ready()
+    await asyncio.sleep(bot_num * 1.2 + 2)
+    while not bot.is_closed():
+        await refresh_room_panel(bot, bot_info, bot_num)
+        await asyncio.sleep(PANEL_REFRESH_SECONDS)
+
+
+async def voice_guard_loop(bot: commands.Bot, bot_info: dict, bot_num: int):
+    await bot.wait_until_ready()
+    await asyncio.sleep(bot_num * 1.0 + 3)
+    while not bot.is_closed():
+        await ensure_bot_in_channel(bot, bot_info, bot_num)
+        await asyncio.sleep(3)
 
 
 class SongSelectView(discord.ui.View):
-    def __init__(self, tracks, bot_num):
+    def __init__(self, tracks, bot_num, bot):
         super().__init__(timeout=90)
         self.tracks = tracks
         self.bot_num = bot_num
+        self.bot = bot
 
         options = []
         for i, track in enumerate(tracks[:8]):
@@ -263,6 +334,7 @@ class SongSelectView(discord.ui.View):
             return await interaction.followup.send(f"تمت إضافة المقطع إلى القائمة: **{title}**", ephemeral=True)
 
         ok, msg = await start_track_for_bot(
+            self.bot,
             interaction.guild,
             self.bot_num,
             {"title": title, "url": url},
@@ -282,9 +354,10 @@ class SearchModal(discord.ui.Modal, title="محرك Sudanship الذكي"):
         required=True
     )
 
-    def __init__(self, bot_num):
+    def __init__(self, bot_num, bot):
         super().__init__()
         self.bot_num = bot_num
+        self.bot = bot
 
     async def on_submit(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
@@ -296,7 +369,7 @@ class SearchModal(discord.ui.Modal, title="محرك Sudanship الذكي"):
             if not tracks:
                 return await interaction.followup.send("لم يتم العثور على نتائج بحث مطابقة.", ephemeral=True)
 
-            view = SongSelectView(tracks, self.bot_num)
+            view = SongSelectView(tracks, self.bot_num, self.bot)
             embed = discord.Embed(
                 title=f"نتائج البحث لـ: {query}",
                 description="اختر المقطع المطلوب تشغيله من القائمة أدناه:",
@@ -310,13 +383,14 @@ class SearchModal(discord.ui.Modal, title="محرك Sudanship الذكي"):
 
 
 class MusicControlView(discord.ui.View):
-    def __init__(self, bot_num):
+    def __init__(self, bot_num, bot):
         super().__init__(timeout=None)
         self.bot_num = bot_num
+        self.bot = bot
 
     @discord.ui.button(label="تشغيل", style=discord.ButtonStyle.success, row=0)
     async def play_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_modal(SearchModal(self.bot_num))
+        await interaction.response.send_modal(SearchModal(self.bot_num, self.bot))
 
     @discord.ui.button(label="تخطي", style=discord.ButtonStyle.primary, row=0)
     async def skip_button(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -338,11 +412,7 @@ class MusicControlView(discord.ui.View):
         vc = interaction.guild.voice_client
         if vc and (vc.is_playing() or vc.is_paused()):
             vc.stop()
-        if vc and vc.is_connected():
-            await vc.disconnect()
-            await interaction.response.send_message("تم إيقاف الصوت وفصل البوت عن الروم الصوتي.", ephemeral=True)
-        else:
-            await interaction.response.send_message("البوت ليس متصلاً بأي روم صوتي حالياً.", ephemeral=True)
+        await interaction.response.send_message("تم إيقاف الصوت ومسح قائمة التشغيل (والبوت ثابت في الروم).", ephemeral=True)
 
     @discord.ui.button(label="تكرار", style=discord.ButtonStyle.secondary, row=1)
     async def loop_button(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -384,32 +454,18 @@ async def run_bot(bot_info, bot_num):
         state = get_player_state(bot_num)
         state["loop_task"] = asyncio.get_running_loop()
         await bot.change_presence(activity=discord.Activity(type=discord.ActivityType.listening, name=bot_info["status"]))
-        bot.loop.create_task(post_room_panel(bot, bot_info, bot_num))
 
-        await asyncio.sleep(5)
-        try:
-            channel = bot.get_channel(bot_info["channel_id"])
-            if channel and isinstance(channel, discord.VoiceChannel):
-                if not channel.guild.voice_client:
-                    await channel.connect(self_deaf=True)
-        except Exception as e:
-            print(f"Auto join error for bot {bot_num}: {e}")
+        bot.loop.create_task(panel_auto_refresh_loop(bot, bot_info, bot_num))
+        bot.loop.create_task(voice_guard_loop(bot, bot_info, bot_num))
+        await ensure_bot_in_channel(bot, bot_info, bot_num)
 
-    # حماية صارمة ضد الطرد وإعادة الاتصال الفوري
+    # حماية صارمة ضد الطرد أو الخروج وإعادة الاتصال الفوري دون فصل نهائي
     @bot.event
     async def on_voice_state_update(member, before, after):
-        if member.id == bot.user.id:
-            if before.channel is not None and (after.channel is None or after.channel.id != bot_info["channel_id"]):
-                await asyncio.sleep(1)
-                try:
-                    channel = bot.get_channel(bot_info["channel_id"])
-                    if channel and isinstance(channel, discord.VoiceChannel):
-                        if not channel.guild.voice_client or not channel.guild.voice_client.is_connected():
-                            await channel.connect(self_deaf=True)
-                        elif channel.guild.voice_client.channel.id != bot_info["channel_id"]:
-                            await channel.guild.voice_client.move_to(channel)
-                except Exception as e:
-                    print(f"Reconnect error for bot {bot_num}: {e}")
+        if bot.user and member.id == bot.user.id:
+            if after.channel is None or after.channel.id != bot_info["channel_id"]:
+                await asyncio.sleep(0.5)
+                await ensure_bot_in_channel(bot, bot_info, bot_num)
 
     @bot.event
     async def on_message(message):
@@ -418,7 +474,6 @@ async def run_bot(bot_info, bot_num):
 
         content = message.content.strip().lower()
 
-        # البوت رقم 1 فقط يتولى أوامر كتم وفك كتم الروم الصوتي مع حذف رسالة الأمر فوراً
         if bot_num == 1:
             if content in ["!vmute", "!muteall"]:
                 try:
@@ -489,13 +544,18 @@ async def run_bot(bot_info, bot_num):
             )
             embed.set_footer(text="Sudanship • yt-dlp Smart System")
 
-            view = MusicControlView(bot_num)
+            view = MusicControlView(bot_num, bot)
             await message.reply(embed=embed, view=view)
 
     try:
         await bot.start(bot_info["token"])
     except Exception as e:
         print(f"Failed to start bot {bot_num}: {e}")
+        if not bot.is_closed():
+            try:
+                await bot.close()
+            except Exception:
+                pass
 
 
 async def main():
