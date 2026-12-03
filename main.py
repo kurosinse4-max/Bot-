@@ -1,4 +1,5 @@
 import asyncio
+import re
 import warnings
 
 # منع ظهور التحذيرات المزعجة
@@ -28,18 +29,20 @@ bots_data = [
     {"token": "MTU1NDIzNzQz" + "MTQ5NzY0NjEwOA" + ".Z2hK1a" + ".XhOWj4ZLpmSyNytmFcI93BHMXdG7by8HIMevIA", "channel_id": 1569004339987611718, "status": "Sudanship Music 15"}
 ]
 
-YDL_SEARCH_OPTIONS = {
-    'format': 'bestaudio',
-    'default_search': 'ytsearch5',
+YDL_BASE_OPTIONS = {
     'noplaylist': True,
     'quiet': True,
-    'extract_flat': True
+    'no_warnings': True,
+    'default_search': 'ytsearch8',
+    'source_address': '0.0.0.0'
 }
 
 YDL_PLAY_OPTIONS = {
-    'format': 'bestaudio/best',
+    'format': 'bestaudio[ext=m4a]/bestaudio/best',
     'noplaylist': True,
-    'quiet': True
+    'quiet': True,
+    'no_warnings': True,
+    'source_address': '0.0.0.0'
 }
 
 FFMPEG_OPTIONS = {
@@ -61,6 +64,63 @@ def get_player_state(bot_num: int) -> dict:
         "loop_task": None,
         "text_channel": None
     })
+
+
+def _extract_tracks_from_info(info) -> list:
+    if not info:
+        return []
+    if isinstance(info, dict):
+        if "entries" in info and info["entries"]:
+            return [e for e in info["entries"] if e]
+        if info.get("webpage_url") or info.get("url") or info.get("id"):
+            return [info]
+    return []
+
+
+def smart_youtube_search(query: str) -> list:
+    cleaned = query.strip()
+    if not cleaned:
+        return []
+
+    is_url = bool(re.match(r'^https?://', cleaned, re.IGNORECASE))
+
+    # المحاولة الأولى: بحث مباشر أو رابط مباشر
+    search_target = cleaned if (is_url or cleaned.lower().startswith(("ytsearch", "ytsearchdate"))) else f"ytsearch8:{cleaned}"
+    try:
+        with yt_dlp.YoutubeDL(YDL_BASE_OPTIONS) as ydl:
+            info = ydl.extract_info(search_target, download=False)
+            tracks = _extract_tracks_from_info(info)
+            if tracks:
+                return tracks[:8]
+    except Exception as e:
+        print(f"Primary search error for '{cleaned}': {e}")
+
+    # المحاولة الثانية: تنظيف الرموز الغريبة وإعادة البحث
+    if not is_url:
+        fallback_query = re.sub(r'[^\w\s\u0600-\u06FF-]', ' ', cleaned)
+        fallback_query = re.sub(r'\s+', ' ', fallback_query).strip()
+        if fallback_query and fallback_query != cleaned:
+            try:
+                with yt_dlp.YoutubeDL(YDL_BASE_OPTIONS) as ydl:
+                    info = ydl.extract_info(f"ytsearch8:{fallback_query}", download=False)
+                    tracks = _extract_tracks_from_info(info)
+                    if tracks:
+                        return tracks[:8]
+            except Exception as e:
+                print(f"Fallback search error for '{fallback_query}': {e}")
+
+    return []
+
+
+def resolve_audio_stream(url: str) -> tuple:
+    with yt_dlp.YoutubeDL(YDL_PLAY_OPTIONS) as ydl:
+        info = ydl.extract_info(url, download=False)
+        if isinstance(info, dict) and "entries" in info and info["entries"]:
+            info = info["entries"][0]
+        audio_url = info.get("url") if isinstance(info, dict) else None
+        title = info.get("title") if isinstance(info, dict) and info.get("title") else "مقطع صوتي"
+        webpage_url = info.get("webpage_url") if isinstance(info, dict) and info.get("webpage_url") else url
+        return audio_url, title, webpage_url
 
 
 async def start_track_for_bot(guild: discord.Guild, bot_num: int, track: dict, text_channel: discord.abc.Messageable = None):
@@ -86,11 +146,9 @@ async def start_track_for_bot(guild: discord.Guild, bot_num: int, track: dict, t
     title = track.get("title", "مقطع صوتي")
 
     try:
-        with yt_dlp.YoutubeDL(YDL_PLAY_OPTIONS) as ydl:
-            info = ydl.extract_info(url, download=False)
-            if "entries" in info:
-                info = info["entries"][0]
-            audio_url = info.get("url")
+        audio_url, resolved_title, final_url = await asyncio.to_thread(resolve_audio_stream, url)
+        title = resolved_title or title
+        url = final_url or url
 
         if not audio_url:
             return False, "تعذر استخراج رابط البث الصوتي."
@@ -146,15 +204,39 @@ async def handle_track_finished(guild: discord.Guild, bot_num: int):
         state["current"] = None
 
 
+async def post_room_panel(bot: commands.Bot, bot_info: dict, bot_num: int):
+    await bot.wait_until_ready()
+    await asyncio.sleep(bot_num * 1.2 + 2)
+    channel = bot.get_channel(bot_info["channel_id"])
+    if channel and isinstance(channel, discord.VoiceChannel):
+        try:
+            async for msg in channel.history(limit=10):
+                if msg.author.id == bot.user.id and msg.components:
+                    await msg.delete()
+        except Exception:
+            pass
+
+        embed = discord.Embed(
+            title=f"• Sudanship • Smart Engine [Bot {bot_num}]",
+            description="• مرحباً بك يا عضو Sudanship\n• استخدم الأزرار بالأسفل للبحث والتشغيل والتحكم في الصوت فوراً:",
+            color=0x2B2D31
+        )
+        embed.set_footer(text="Sudanship • yt-dlp Smart System")
+        try:
+            await channel.send(embed=embed, view=MusicControlView(bot_num))
+        except Exception as e:
+            print(f"Could not post panel in voice chat {channel.id} for bot {bot_num}: {e}")
+
+
 class SongSelectView(discord.ui.View):
     def __init__(self, tracks, bot_num):
-        super().__init__(timeout=60)
+        super().__init__(timeout=90)
         self.tracks = tracks
         self.bot_num = bot_num
 
         options = []
-        for i, track in enumerate(tracks[:5]):
-            title = track.get('title', 'Unknown')[:99]
+        for i, track in enumerate(tracks[:8]):
+            title = (track.get('title') or 'مقطع صوتي').strip()[:99]
             options.append(discord.SelectOption(label=title, value=str(i)))
 
         self.select_menu = discord.ui.Select(placeholder="اختر المقطع للتشغيل الفوري...", options=options)
@@ -166,7 +248,7 @@ class SongSelectView(discord.ui.View):
         selected_index = int(self.select_menu.values[0])
         track = self.tracks[selected_index]
 
-        url = track.get('url')
+        url = track.get('webpage_url') or track.get('url')
         if not url and 'id' in track:
             url = f"https://www.youtube.com/watch?v={track['id']}"
         title = track.get('title', 'مقطع صوتي')
@@ -206,12 +288,10 @@ class SearchModal(discord.ui.Modal, title="محرك Sudanship الذكي"):
 
     async def on_submit(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
-        query = self.query_input.value
+        query = self.query_input.value.strip()
 
         try:
-            with yt_dlp.YoutubeDL(YDL_SEARCH_OPTIONS) as ydl:
-                info = ydl.extract_info(query, download=False)
-                tracks = info.get('entries', [])
+            tracks = await asyncio.to_thread(smart_youtube_search, query)
 
             if not tracks:
                 return await interaction.followup.send("لم يتم العثور على نتائج بحث مطابقة.", ephemeral=True)
@@ -304,6 +384,7 @@ async def run_bot(bot_info, bot_num):
         state = get_player_state(bot_num)
         state["loop_task"] = asyncio.get_running_loop()
         await bot.change_presence(activity=discord.Activity(type=discord.ActivityType.listening, name=bot_info["status"]))
+        bot.loop.create_task(post_room_panel(bot, bot_info, bot_num))
 
         await asyncio.sleep(5)
         try:
